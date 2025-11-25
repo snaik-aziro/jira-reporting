@@ -7,10 +7,24 @@ const app = express();
 const PORT = 9090;
 
 // --- Configuration ---
-const AUTH_TOKEN = "Basic c25haWtAYXppcm8uY29tOkFUQVRUM3hGZkdGMDVJSElPUTZjeC1WUTlHLVdFRGcxU0RnTU5VUlpiOXRwN1MyX3dlNHhKYy04djMwakh2djh0S0ZpUEo1Z0RPQk5MMXlWR1Y2bW5xYzNWbXVBbTFWNDNDcXdiQW1sTlVZZWVYSUYzOENTaktlMmY4SUw0bGxZMVM0Nmp4aEM1TVZuU0JxREsyREZySjRYaDAyaGI2ZDhPSzd3a3ZfSjNBcjAyUmVqeUJPYU15TT1EODE5RUUyNQ==";
+// AUTH_TOKEN should be: "Basic " + base64(email:api_token)
+// Example: If email is "snaik@aziro.com" and API token is "ATATT3x...", 
+// then: AUTH_TOKEN = "Basic " + Buffer.from("snaik@aziro.com:ATATT3x...").toString('base64')
+// 
+// To generate: echo -n "your-email@aziro.com:your-api-token" | base64
+// Then add "Basic " prefix
+const AUTH_TOKEN = "Basic c25haWtAYXppcm8uY29tOkFUQVRUM3hGZkdGMEFIajZwLVJBcWpXY2hnTDFzSTc2Tks4NFctMmM0c0lMRUFITENVbm1kakg3d2xjenJDLURVUlBqWUZmbEVBSk5GZkx0bVZsTTNuc0JCWl9JNmNoWF9LWEx6eF9YdWhNSndSaE1uV0dBWHZxeHJRUl9EQ3p4blFNVUdyY2VNaW0tc3NReDFVZG0wc1dQMEg5NnBNZ1dRdWFJc29HbGxqbXdfVXNqQVAxd3IyVT1CNjAzQkVEQg==";
 const JIRA_API_URL = "https://aziro-team-mo7el3ev.atlassian.net/rest/api/2/issue";
-const PROJECT_ID = "10000";
-const ISSUETYPE_ID = "10001";
+// Use project key (e.g., "ECS") instead of numeric ID - more reliable
+const PROJECT_KEY = "ECS";  // Project key from ticket IDs like ECS-31
+const PROJECT_ID = "10000";  // Project ID confirmed via API
+// Available issue types in ECS project:
+// - Epic (ID: 10001)
+// - Subtask (ID: 10002)
+// - Task (ID: 10003)
+// - Story (ID: 10004)
+// - Bug (ID: 10005) <- Using this for test failures
+const ISSUETYPE_ID = "10005";  // Bug issue type ID
 
 // Middleware with error handling
 app.use(express.json({
@@ -35,35 +49,74 @@ app.use((err, req, res, next) => {
 
 // Core function - matches your working example
 const createJiraIssue = async (summary, description) => {
-    const data = JSON.stringify({
+    // Use project ID directly (more reliable for API)
+    const projectField = { "id": PROJECT_ID };
+    
+    // Use issue type ID for Bug (10005) - confirmed via API
+    // Match the exact format that works with direct curl
+    const payload = {
         "fields": {
-            "issuetype": { "id": ISSUETYPE_ID },
-            "project": { "id": PROJECT_ID },
-            "summary": summary,
-            "description": description || ""  // Default to empty string if not provided
-        },
-        "update": {}
-    });
+            "issuetype": { "id": ISSUETYPE_ID },  // Bug ID: 10005
+            "project": projectField,
+            "summary": summary
+        }
+    };
+    
+    // Only add description if provided (don't add empty string)
+    if (description && description.trim()) {
+        payload.fields.description = description;
+    }
+    
+    // Stringify payload to match the working test exactly
+    const data = JSON.stringify(payload);
+    
+    // Debug: Log the request payload
+    console.log("Creating issue with payload:", data);
 
-    const config = {
-        method: 'post',
-        maxBodyLength: Infinity,
-        url: JIRA_API_URL,
-        headers: {
-            'Content-Type': 'application/json',
-            'Authorization': AUTH_TOKEN,
-            'Cookie': 'atlassian.xsrf.token=46577746656d97c833f4d766f58c5da4202f7ce2_lin'
-        },
-        data: data
+    // Use axios.post directly - pass stringified data (matches working test)
+    const headers = {
+        'Content-Type': 'application/json',
+        'Authorization': AUTH_TOKEN
     };
 
     try {
-        const response = await axios.request(config);
-        return { status: response.status, body: JSON.stringify(response.data) };
+        // Create a fresh axios instance to avoid any global config interference
+        const axiosInstance = axios.create();
+        // Pass stringified data - this matches the working axios.post() test
+        const response = await axiosInstance.post(JIRA_API_URL, data, { 
+            headers,
+            maxBodyLength: Infinity,
+            maxContentLength: Infinity
+        });
+        // Extract ticket key and URL from successful response
+        const responseData = response.data;
+        const ticketKey = responseData.key || null;
+        const ticketUrl = ticketKey ? `https://aziro-team-mo7el3ev.atlassian.net/browse/${ticketKey}` : null;
+        
+        return { 
+            status: response.status, 
+            body: JSON.stringify({
+                ...responseData,
+                key: ticketKey,
+                url: ticketUrl
+            })
+        };
     } catch (error) {
         if (error.response) {
-            console.error("Jira API Error:", error.response.status, error.response.data);
-            return { status: error.response.status, body: JSON.stringify(error.response.data) };
+            const errorData = error.response.data;
+            const errorMessage = errorData.errorMessages?.[0] || errorData.message || 'Unknown error';
+            console.error("Jira API Error:", error.response.status, errorData);
+            
+            // Return more detailed error information
+            return { 
+                status: error.response.status, 
+                body: JSON.stringify({
+                    error: errorMessage,
+                    errorMessages: errorData.errorMessages || [],
+                    errors: errorData.errors || {},
+                    statusCode: error.response.status
+                })
+            };
         } else {
             console.error("Connection Error:", error.message);
             return { status: 500, body: JSON.stringify({ error: "Failed to connect to Jira", details: error.message }) };
@@ -80,9 +133,16 @@ app.post('/create-jira-issue', async (req, res) => {
     }
 
     console.log(`Creating Jira issue: "${summary}"`);
+    console.log(`Request body:`, JSON.stringify({ summary, description: description ? description.substring(0, 50) + "..." : null }, null, 2));
     
-    const { status, body } = await createJiraIssue(summary, description);
-    res.status(status).send(body);
+    try {
+        const { status, body } = await createJiraIssue(summary, description);
+        console.log(`Response status: ${status}`);
+        res.status(status).send(body);
+    } catch (error) {
+        console.error('Endpoint error:', error);
+        res.status(500).json({ error: 'Internal server error', details: error.message });
+    }
 });
 
 // Start server
